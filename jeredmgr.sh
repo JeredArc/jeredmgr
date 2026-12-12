@@ -1,7 +1,7 @@
 #!/bin/bash
 
 ####################################################################
-# JeredMgr 1.1.8                                                  #
+# JeredMgr 1.1.9                                                  #
 # A tool that helps you install, run, and update multiple projects #
 # using Docker containers, systemd services, or custom scripts.    #
 ####################################################################
@@ -128,6 +128,8 @@ list_commands() {  # args: none, reads: none, sets: none
 	echo -e "   $(format_command "status") $(format_project "[project]")    Show status (enabled + running) and extended status with explicit project name"
 	echo -e "   $(format_command "logs") $(format_project "<project>")      Show logs for project(s)"
 	echo -e "   $(format_command "path") $(format_project "<project>")      Get project's path (useful with ${BOLD}\`cd \$(jm path <project>)\`${RESET})"
+	echo -e "   $(format_command "path:data") $(format_project "<project>") Get project's data directory (requires ${DARKGRAY}DATA_DIR${RESET} in $(format_path "global-config.env"))"
+	echo -e "   $(format_command "path:logs") $(format_project "<project>") Get project's logs directory (requires ${DARKGRAY}LOGS_DIR${RESET} in $(format_path "global-config.env"))"
 	echo -e "   $(format_command "config") $(format_project "<project>")    Get project's config ($(format_path ".env")) file path (useful with ${BOLD}\`less \$(jm config <project>)\`${RESET})"
 	echo -e "   $(format_command "file") $(format_project "<project>")      Get project's $(format_path "docker-compose.yml") or $(format_path "<project-name>.service") file path (useful with ${BOLD}\`less \$(jm file <project>)\`${RESET})"
 	echo -e "   $(format_command "shell") $(format_project "<project>")     Open a shell in the project container"
@@ -141,7 +143,7 @@ list_commands() {  # args: none, reads: none, sets: none
 	echo -e "   - Several projects can be given as one argument, separated by a comma without spaces (e.g. ${ITALIC}${DARKGRAY}'foo,bar'${RESET}). Each entry can be a name, a ${ITALIC}${DARKGRAY}'+'${RESET} wildcard, or ${ITALIC}${DARKGRAY}'.'${RESET}. An explicit list is used as given"
 	echo -e "   - If no project name is provided (select all projects) or the wildcard matches multiple projects, a prompt will ask for confirmation"
 	echo -e "   - If the special project name ${ITALIC}${DARKGRAY}'+'${RESET} is used, the command will be for all projects without confirmation"
-	echo -e "   - If the special project name ${ITALIC}${DARKGRAY}'.'${RESET} is used, the current directory is walked up until a project's path matches, otherwise the command fails"
+	echo -e "   - If the special project name ${ITALIC}${DARKGRAY}'.'${RESET} is used, the current directory is walked up until a project's path, data, or logs directory matches, otherwise the command fails"
 	echo -e ""
 	format_header "# Options and parameters:"
 	echo -e "   $(format_option "-q"), $(format_option "--quiet")                 Suppress prompts (for automation)"
@@ -246,7 +248,8 @@ show_help() {  # args: none, reads: none, sets: none
 	echo -e "- Global settings can be stored in $(format_path "global-config.env") in JeredMgr's directory:"
 	echo -e "  - ${DARKGRAY}HOME_DIR${RESET}: Directory used for '~' (default: the first parent of JeredMgr's directory that is a user's home directory)"
 	echo -e "  - ${DARKGRAY}DATA_DIR${RESET} / ${DARKGRAY}LOGS_DIR${RESET}: Base directories for project data and logs (relative to JeredMgr's directory or starting with '~')"
-	echo -e "    Each project gets ${DARKGRAY}JEREDMGR_DATA_DIR${RESET} / ${DARKGRAY}JEREDMGR_LOGS_DIR${RESET} (base directory + project name) exported to docker compose and scripts."
+	echo -e "    Each project gets ${DARKGRAY}JM_DATA_DIR${RESET} / ${DARKGRAY}JM_LOGS_DIR${RESET} (base directory + project name) exported to docker compose and scripts."
+	echo -e "    (The old names ${DARKGRAY}JEREDMGR_DATA_DIR${RESET} / ${DARKGRAY}JEREDMGR_LOGS_DIR${RESET} are still exported as well.)"
 }
 
 ################################################################################
@@ -427,12 +430,12 @@ expand_tilde() {  # args: $value, reads: $home_dir, sets: none
 }
 
 # Utility: create the project's data and logs directories, if configured
-ensure_project_dirs() {  # args: none, reads: $JEREDMGR_DATA_DIR $JEREDMGR_LOGS_DIR, sets: none
-	if [ -n "$JEREDMGR_DATA_DIR" ]; then
-		mkdir -p "$JEREDMGR_DATA_DIR" || { format_error "Failed to create data directory $(format_path "$JEREDMGR_DATA_DIR")."; return 1; }
+ensure_project_dirs() {  # args: none, reads: $JM_DATA_DIR $JM_LOGS_DIR, sets: none
+	if [ -n "$JM_DATA_DIR" ]; then
+		mkdir -p "$JM_DATA_DIR" || { format_error "Failed to create data directory $(format_path "$JM_DATA_DIR")."; return 1; }
 	fi
-	if [ -n "$JEREDMGR_LOGS_DIR" ]; then
-		mkdir -p "$JEREDMGR_LOGS_DIR" || { format_error "Failed to create logs directory $(format_path "$JEREDMGR_LOGS_DIR")."; return 1; }
+	if [ -n "$JM_LOGS_DIR" ]; then
+		mkdir -p "$JM_LOGS_DIR" || { format_error "Failed to create logs directory $(format_path "$JM_LOGS_DIR")."; return 1; }
 	fi
 }
 
@@ -461,7 +464,7 @@ check_project_type() {  # args: none, reads: $type, sets: $type_checked
 }
 
 # Utility: load project values
-load_project_values() {  # args: $project_name, reads: $home_dir $data_dir $logs_dir, sets: $project_name $env_file $enabled $repo_url $ref $subdir $watch_paths $path $gitpath $use_global_pat $local_pat $type $type_checked $JEREDMGR_DATA_DIR $JEREDMGR_LOGS_DIR
+load_project_values() {  # args: $project_name, reads: $home_dir $data_dir $logs_dir, sets: $project_name $env_file $enabled $repo_url $ref $subdir $watch_paths $path $gitpath $use_global_pat $local_pat $type $type_checked $JM_DATA_DIR $JM_LOGS_DIR $JEREDMGR_DATA_DIR $JEREDMGR_LOGS_DIR
 	project_name="$1"
 	env_file="$PROJECTS_DIR/$project_name.env"
 	if [ ! -f "$env_file" ]; then
@@ -494,16 +497,18 @@ load_project_values() {  # args: $project_name, reads: $home_dir $data_dir $logs
 	path=$(expand_tilde "$path") || return 1
 	type=$(read_env_value "TYPE")
 
-	# Per-project data and logs directories, exported for docker compose and scripts
+	# Per-project data and logs directories, exported for docker compose and scripts (JEREDMGR_* are the old names, kept for existing compose files and scripts)
 	if [ -n "$data_dir" ]; then
-		export JEREDMGR_DATA_DIR="$data_dir/$project_name"
+		export JM_DATA_DIR="$data_dir/$project_name"
+		export JEREDMGR_DATA_DIR="$JM_DATA_DIR"
 	else
-		unset JEREDMGR_DATA_DIR
+		unset JM_DATA_DIR JEREDMGR_DATA_DIR
 	fi
 	if [ -n "$logs_dir" ]; then
-		export JEREDMGR_LOGS_DIR="$logs_dir/$project_name"
+		export JM_LOGS_DIR="$logs_dir/$project_name"
+		export JEREDMGR_LOGS_DIR="$JM_LOGS_DIR"
 	else
-		unset JEREDMGR_LOGS_DIR
+		unset JM_LOGS_DIR JEREDMGR_LOGS_DIR
 	fi
 
 	# Initialize gitpath based on whether subdir is specified
@@ -1433,11 +1438,11 @@ command_status() {  # args: $project_name, reads: $enabled $type $path $project_
 	if [ -n "$watch_paths" ]; then
 		echo -e "Watch paths: $(format_path "$watch_paths")"
 	fi
-	if [ -n "$JEREDMGR_DATA_DIR" ]; then
-		echo -e "Data directory: $(format_path "$JEREDMGR_DATA_DIR")"
+	if [ -n "$JM_DATA_DIR" ]; then
+		echo -e "Data directory: $(format_path "$JM_DATA_DIR")"
 	fi
-	if [ -n "$JEREDMGR_LOGS_DIR" ]; then
-		echo -e "Logs directory: $(format_path "$JEREDMGR_LOGS_DIR")"
+	if [ -n "$JM_LOGS_DIR" ]; then
+		echo -e "Logs directory: $(format_path "$JM_LOGS_DIR")"
 	fi
 	if $use_global_pat; then
 		echo "Authentication: Using global PAT"
@@ -1516,10 +1521,23 @@ command_logs() {  # args: $project_name, reads: $type $path $project_name $multi
 	esac
 }
 
-# Command: Output the project's path
-command_path() {  # args: $project_name, reads: $path $subdir, sets: none
+# Command: Output the project's path, or its data or logs directory
+command_path() {  # args: $project_name [$kind], reads: $path $subdir $JM_DATA_DIR $JM_LOGS_DIR, sets: none
+	local kind="$2"  # "data", "logs", or empty for the project path
 	load_project_values "$1" || return 1
-	if [ -n "$subdir" ] && [ -L "$path" ]; then
+	if [ "$kind" = "data" ]; then
+		if [ -z "$JM_DATA_DIR" ]; then
+			format_error "DATA_DIR is not set in $(format_path "$GLOBAL_CONFIG_FILE")."
+			return 1
+		fi
+		echo "$JM_DATA_DIR"
+	elif [ "$kind" = "logs" ]; then
+		if [ -z "$JM_LOGS_DIR" ]; then
+			format_error "LOGS_DIR is not set in $(format_path "$GLOBAL_CONFIG_FILE")."
+			return 1
+		fi
+		echo "$JM_LOGS_DIR"
+	elif [ -n "$subdir" ] && [ -L "$path" ]; then
 		readlink -f "$path"  # real path inside the full git repo, so relative paths behave like in jeredmgr's docker compose calls
 	else
 		echo "$path"
@@ -2002,11 +2020,11 @@ for_each_project() {  # args: $action, reads: $project_name $projects_list $mult
 	if ! $all_success; then return 1; fi
 }
 
-# Utility: Resolve '.' to the project whose PATH is the cwd or a parent directory.
-resolve_dot_project_ref() {  # args: none, reads: $project_name $original_dir $PROJECTS_DIR, sets: $project_name
+# Utility: Resolve '.' to the project whose PATH, data, or logs directory is the cwd or a parent directory.
+resolve_dot_project_ref() {  # args: none, reads: $project_name $original_dir $PROJECTS_DIR $data_dir $logs_dir, sets: $project_name
 	[ "$project_name" = "." ] || return 0
 
-	local cwd env_file name proj_path resolved matched_name matched_names matched_count parent
+	local cwd env_file name proj_path candidate resolved matched_name matched_names matched_count parent
 	cwd=$(readlink -f "$original_dir" 2>/dev/null) || cwd="$original_dir"
 	[ "$cwd" != "/" ] && cwd="${cwd%/}"
 
@@ -2018,20 +2036,24 @@ resolve_dot_project_ref() {  # args: none, reads: $project_name $original_dir $P
 			[ -f "$env_file" ] || continue
 			name=$(basename "$env_file" .env)
 			proj_path=$(read_env_value "PATH")
-			proj_path=$(expand_tilde "$proj_path") || continue
-			resolved=$(readlink -f "$proj_path" 2>/dev/null) || resolved="$proj_path"
-			[ "$resolved" != "/" ] && resolved="${resolved%/}"
-			if [ "$resolved" = "$cwd" ]; then
-				matched_count=$((matched_count + 1))
-				matched_name="$name"
-				matched_names+="${matched_names:+$'\n'}$name"
-			fi
+			proj_path=$(expand_tilde "$proj_path") || proj_path=""
+			for candidate in "$proj_path" "${data_dir:+$data_dir/$name}" "${logs_dir:+$logs_dir/$name}"; do
+				[ -n "$candidate" ] || continue
+				resolved=$(readlink -f "$candidate" 2>/dev/null) || resolved="$candidate"
+				[ "$resolved" != "/" ] && resolved="${resolved%/}"
+				if [ "$resolved" = "$cwd" ]; then
+					matched_count=$((matched_count + 1))
+					matched_name="$name"
+					matched_names+="${matched_names:+$'\n'}$name"
+					break  # count each project only once
+				fi
+			done
 		done
 		if [ $matched_count -eq 1 ]; then
 			project_name="$matched_name"
 			return 0
 		elif [ $matched_count -gt 1 ]; then
-			format_error "Multiple projects have path $(format_path "$cwd"):"
+			format_error "Multiple projects have path, data, or logs directory $(format_path "$cwd"):"
 			echo "$matched_names" 1>&2
 			exit 1
 		fi
@@ -2045,7 +2067,7 @@ resolve_dot_project_ref() {  # args: none, reads: $project_name $original_dir $P
 		cwd="$parent"
 	done
 
-	format_error "No project found with path $(format_path "$original_dir") or any parent directory."
+	format_error "No project found with path, data, or logs directory $(format_path "$original_dir") or any parent directory."
 	exit 1
 }
 
@@ -2276,8 +2298,8 @@ if [ -z "$command" ]; then
 	format_header "# Current global config ($(format_path "$GLOBAL_CONFIG_FILE")$([ -f "$GLOBAL_CONFIG_FILE" ] || echo " not present")):"
 	# HOME_DIR styled like format_path, but not shown as '~', as that's what it defines
 	echo -e "   $(format_variable "HOME_DIR"): $([ -n "$home_dir" ] && echo "${UNDERLINE}${DARKGRAY}$home_dir${RESET} ($home_dir_info)" || echo "${YELLOW}none${RESET} (not set and JeredMgr is not located inside a home directory, so '~' can't be used)")"
-	echo -e "   $(format_variable "DATA_DIR"): $([ -n "$data_dir" ] && echo "$(format_path "$data_dir/<project-name>") (available as $(format_variable "JEREDMGR_DATA_DIR") in $(format_path "docker-compose.yml"))" || echo "not set (no $(format_variable "JEREDMGR_DATA_DIR") for projects)")"
-	echo -e "   $(format_variable "LOGS_DIR"): $([ -n "$logs_dir" ] && echo "$(format_path "$logs_dir/<project-name>") (available as $(format_variable "JEREDMGR_LOGS_DIR") in $(format_path "docker-compose.yml"))" || echo "not set (no $(format_variable "JEREDMGR_LOGS_DIR") for projects)")"
+	echo -e "   $(format_variable "DATA_DIR"): $([ -n "$data_dir" ] && echo "$(format_path "$data_dir/<project-name>") (available as $(format_variable "JM_DATA_DIR") in $(format_path "docker-compose.yml"))" || echo "not set (no $(format_variable "JM_DATA_DIR") for projects)")"
+	echo -e "   $(format_variable "LOGS_DIR"): $([ -n "$logs_dir" ] && echo "$(format_path "$logs_dir/<project-name>") (available as $(format_variable "JM_LOGS_DIR") in $(format_path "docker-compose.yml"))" || echo "not set (no $(format_variable "JM_LOGS_DIR") for projects)")"
 	exit 0
 fi
 
@@ -2329,6 +2351,10 @@ case $command in
 	path)
 		check_projects_arg false "get path of" || exit 1
 		command_path "$project_name" || exit_code=$?  # run directly to avoid printing headers
+		;;
+	path:data | path:logs)
+		check_projects_arg false "" || exit 1
+		command_path "$project_name" "${command#path:}" || exit_code=$?  # run directly to avoid printing headers
 		;;
 	config)
 		check_projects_arg false "get config file of" || exit 1

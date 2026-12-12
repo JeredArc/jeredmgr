@@ -95,10 +95,15 @@ It's as simple as that!
 # Update a project
 ./jeredmgr.sh update <project>
 
-# Select several projects: comma-separated, '+' as wildcard, '.' for the project of the current directory
+# Select several projects: comma-separated, '+' as wildcard, '.' for the project of the current directory (project path, data or logs directory)
 ./jeredmgr.sh restart foo,bar
 ./jeredmgr.sh update audio-+
 ./jeredmgr.sh status .
+
+# Change to a project's path, data or logs directory
+cd $(./jeredmgr.sh path <project>)
+cd $(./jeredmgr.sh path:data <project>)
+cd $(./jeredmgr.sh path:logs <project>)
 
 # Run any docker compose command in a docker project's context
 ./jeredmgr.sh dc <project> ps
@@ -131,13 +136,17 @@ Optional global settings can be stored in `global-config.env` in JeredMgr's dire
 - `DATA_DIR`: Base directory for project data, e.g. `~/data`
 - `LOGS_DIR`: Base directory for project logs, e.g. `~/logs`
 
-Relative `DATA_DIR` / `LOGS_DIR` values are relative to JeredMgr's directory. For each project, JeredMgr exports `JEREDMGR_DATA_DIR` / `JEREDMGR_LOGS_DIR` (base directory + `/<project-name>`) to all `docker compose` calls and scripts, and creates these directories on install, start and restart. Compose files can use them with a fallback for running without JeredMgr, e.g.:
+Relative `DATA_DIR` / `LOGS_DIR` values are relative to JeredMgr's directory. For each project, JeredMgr exports `JM_DATA_DIR` / `JM_LOGS_DIR` (base directory + `/<project-name>`) to all `docker compose` calls and scripts, and creates these directories on install, start and restart. Compose files can use them with a fallback for running without JeredMgr, e.g.:
 
 ```yaml
 volumes:
-  - ${JEREDMGR_DATA_DIR:-./data}:/data
-  - ${JEREDMGR_LOGS_DIR:-./logs}:/logs
+  - ${JM_DATA_DIR:-./data}:/data
+  - ${JM_LOGS_DIR:-./logs}:/logs
 ```
+
+The old names `JEREDMGR_DATA_DIR` / `JEREDMGR_LOGS_DIR` are still exported with the same values, so existing compose files and scripts keep working. Compose files using the new names require a JeredMgr version that exports them, otherwise the fallback directories are used.
+
+Use `jm path:data <project>` / `jm path:logs <project>` to get these directories. The project name `.` is resolved inside them as well, just like inside the project path.
 
 ## Contributing
 
